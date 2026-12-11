@@ -230,7 +230,7 @@ const StaticGraph = ({ data }) => {
                 .style("cursor", "pointer")
                 .on("click", function(event) {
                     event.stopPropagation();
-                    if (d.url && d.url !== '#' && d.url.startsWith('http')) {
+                    if (d.url && d.url !== '#' && (d.url.startsWith('http') || d.url.startsWith('/'))) {
                         window.open(d.url, "_blank", "noopener,noreferrer");
                     }
                 });

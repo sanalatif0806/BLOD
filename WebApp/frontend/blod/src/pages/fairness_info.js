@@ -45,10 +45,12 @@ function FairnessInfo(){
                 let sanitizedId = dataset_id.replace(/[\\/*?:"<>|]/g, "");
                 sanitizedId = sanitizedId.replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "");
                 sanitizedId = sanitizedId.replace(/\s+/g, "");
+                // History chart: started at the same time, fills in whenever KGHeartBeat answers (never blocks the page)
+                axios.get(`${kghb_url}/fairness/fairness_over_time/${sanitizedId}`)
+                    .then(responseOT => setFairnessOt(responseOT.data))
+                    .catch(otError => console.warn('FAIR over time not available:', otError.message));
                 const response = await axios.get(`${base_url}/BLOD/fairness_data/${sanitizedId}`);
-                const responseOT = await axios.get(`${kghb_url}/fairness/fairness_over_time/${sanitizedId}`);
-                setFairnessData(response.data)
-                setFairnessOt(responseOT.data);
+                setFairnessData(response.data);
             } catch (error) {
                     console.error("Error:",error)
             }
@@ -288,7 +290,7 @@ function FairnessInfo(){
                             year: 'numeric',
                             month: 'long',
                             day: 'numeric'
-                        })}</b>. Assessment provided by <a href='http://www.isislab.it:12280/kgheartbeat/kgheartbeat' target='_blank' rel="noopener noreferrer">KGHeartBeat</a>.
+                        })}</b>. Assessment provided by <a href='/kgheartbeat/kgheartbeat' target='_blank' rel="noopener noreferrer">KGHeartBeat</a>.
                     </small>
                     <div className="my-3">
                         <button className="btn btn-outline-secondary" onClick={fetchLlmExplanation}>

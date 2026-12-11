@@ -7,7 +7,7 @@ const csv = require('csv-parser');
 require('dotenv').config();
 const path = require('path');
 
-const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+const frontendUrl = (process.env.FRONTEND_URL || '/blod').replace(/\/+$/, '');
 const fairness_page = 'fairness-info';
 const kgheartbeatUrl = process.env.KGHEARTBEAT_API
 
@@ -136,27 +136,79 @@ router.get('/all_ch_links', async (req, res) => {
         });
     }
 });
-router.get('/fairness_data/:id', async (req, res) => {
-    try{
-        const targetId = req.params.id;
-        const response = await fetch(`https://kgheartbeat.di.unisa.it/kgheartbeat-api/fairness/${targetId}`);
-        const data = await response.json();
-        const mappedData = Object.fromEntries(
-        Object.entries(data).map(([key, value]) => [
-            keyMapping[key] || key, // fallback to original key if no mapping
-            value
-            ])
-        );
-
-        if (mappedData) {
-            return res.json(mappedData);
-        } else {
-            return res.status(404).json({ message: "Dataset not found" });
-        }
-
-    } catch (error) {
-        res.status(500).json({ message: "Server error" });
+// ── FAIR data: KGHeartBeat first, local CSV fallback ─────────────────────────
+// KGHeartBeat (kgheartbeat.di.unisa.it) is queried first. If it is down, or has
+// no data for the dataset, the scores bundled in data/fairness-data.csv are used.
+const FAIR_CSV_PATH = path.join(__dirname, '..', '..', 'data', 'fairness-data.csv');
+// CSV header -> name the FAIR page expects (only where they differ)
+const csvKeyFix = {
+  'R1.2 Publisher information such as authors-contributors-publishers and sources':
+    'R1.2 Publisher information, such as authors, contributors, publishers, and sources',
+};
+// Same ID clean-up as the FAIR page (and KGHeartBeat): drops punctuation such as '-'
+const sanitizeKgId = (id) => String(id)
+  .replace(/[\\/*?:"<>|]/g, '')
+  .replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, '')
+  .replace(/\s+/g, '');
+let fairCsvCache = null;
+function loadFairCsv() {
+  if (fairCsvCache) return fairCsvCache;
+  fairCsvCache = new Promise((resolve) => {
+    const rows = {};
+    if (!fs.existsSync(FAIR_CSV_PATH)) {
+      console.warn('[FAIR] fallback CSV not found at', FAIR_CSV_PATH);
+      return resolve(rows);
     }
+    const analysisDate = fs.statSync(FAIR_CSV_PATH).mtime.toISOString();
+    fs.createReadStream(FAIR_CSV_PATH)
+      .pipe(csv())
+      .on('data', (row) => {
+        const id = (row['KG id'] || '').trim();
+        if (!id) return;
+        const out = {};
+        for (const [k, v] of Object.entries(row)) out[csvKeyFix[k] || k] = v;
+        out.analysis_date = analysisDate;
+        out.source = 'csv';
+        rows[id] = out;
+        rows[sanitizeKgId(id)] = out;
+      })
+      .on('end', () => {
+        console.log(`[FAIR] fairness_data fallback: ${new Set(Object.values(rows)).size} datasets from CSV`);
+        resolve(rows);
+      })
+      .on('error', (err) => {
+        console.error('[FAIR] could not read fallback CSV:', err.message);
+        resolve(rows);
+      });
+  });
+  return fairCsvCache;
+}
+loadFairCsv();
+
+router.get('/fairness_data/:id', async (req, res) => {
+    const targetId = req.params.id;
+    // 1. KGHeartBeat
+    try {
+        const response = await fetch(`https://kgheartbeat.di.unisa.it/kgheartbeat-api/fairness/${encodeURIComponent(targetId)}`,
+                                     { signal: AbortSignal.timeout(2000) });
+        if (response.ok) {
+            const data = await response.json();
+            if (data && !data.error && Object.keys(data).length) {
+                const mappedData = Object.fromEntries(
+                    Object.entries(data).map(([key, value]) => [keyMapping[key] || key, value])
+                );
+                mappedData.source = 'kgheartbeat';
+                return res.json(mappedData);
+            }
+        }
+    } catch (error) {
+        console.warn(`[FAIR] KGHeartBeat unavailable for ${targetId}: ${error.message}`);
+    }
+    // 2. Local CSV fallback
+    const rows = await loadFairCsv();
+    const hit = rows[targetId] || rows[sanitizeKgId(targetId)];
+    if (hit) return res.json(hit);
+    return res.status(404).json({ error: 'No FAIRness data found for the given kg_id' });
 });
 
 router.get('/dataset_metadata/:id', async (req, res) => {
